@@ -1,10 +1,10 @@
-# Nepal Form Photo Tool — Project Lock (v1)
+# Nepal Form Photo Tool — Project Lock (v1.2)
 
 ## Status
 
 🔒 **IDEA LOCKED — EXECUTION ONLY**
 
-This document defines the scope, rules, and decisions for v1.
+This document defines the scope, rules, and decisions for v1.2.
 No changes without strong justification.
 
 ---
@@ -51,7 +51,7 @@ Key principles:
 
 ---
 
-## 4. Core Features (v1 Only)
+## 4. Core Features (v1.2 Only)
 
 ### 4.1 Nepal PP Size Photo Validator (PRIMARY)
 
@@ -59,11 +59,14 @@ This is the main tool and traffic driver.
 
 **Validation rules (explicit & public):**
 
-- Photo size: **35mm × 45mm**
-- File size: **≤ 2MB**
+- Photo size: **35mm × 45mm** (aspect ratio 7:9)
+- Upload size: **≤ 20MB**
+- Output target: **≤ 2MB**
+- Max image size: **≤ 30 megapixels**
 - Background: Plain white or light-colored
 - Face position: Centered, clearly visible
-- Format: JPG / JPEG
+- Accepted formats: JPG / JPEG / PNG / WebP  
+  (GIF allowed only without transformation)
 
 **Result types:**
 
@@ -77,7 +80,7 @@ This is the main tool and traffic driver.
 If photo is invalid, the system may:
 
 - Crop to correct aspect ratio
-- Center the face safely
+- Center the subject safely (no face-detection ML)
 
 Restrictions:
 
@@ -91,7 +94,7 @@ If auto-fix is unsafe:
 
 ---
 
-### 4.3 File Size Reducer (<2MB)
+### 4.3 File Size Reducer (Target <2MB)
 
 Purpose:
 
@@ -99,9 +102,10 @@ Purpose:
 
 Behavior:
 
-- Preset target: **Below 2MB**
+- Target output: **Below 2MB**
 - Automatic optimization
 - Show before/after size
+- Fail clearly if quality would degrade excessively
 
 No sliders by default.
 
@@ -121,6 +125,7 @@ Not allowed:
 - Text
 - Stickers
 - Enhancements
+- AI-based modifications
 
 This is a utility, not an editor.
 
@@ -128,18 +133,26 @@ This is a utility, not an editor.
 
 ## 5. Privacy & Trust (Non-Negotiable)
 
-Privacy is enforced by behavior, not claims.
+Privacy is enforced by **behavior**, not claims.
 
 Rules:
 
-- Images processed in memory only
-- Auto-deleted within **30 seconds**
-- Manual “Delete now” option
-- Clear privacy message inside upload box
+- Images are processed using **temporary local storage only**
+- Files are deleted **30 seconds after processing completes**
+- Optional “Continue editing” session:
+    - Extends availability while the user is actively editing
+    - Session expires automatically after inactivity
+- Manual “Delete now” option always available
+- No permanent storage
+- No user accounts
+- No upload history
 
-Copy example:
+Copy example (allowed wording):
 
-> “Your photo is processed instantly and deleted within 30 seconds. Nothing is stored.”
+> “Your photo is processed instantly and deleted automatically.  
+> You can also delete it yourself at any time.”
+
+Do NOT claim “in-memory only” processing.
 
 ---
 
@@ -151,16 +164,16 @@ Above the fold:
 
 - Upload box
 - Headline:
-  > Upload your photo — we’ll make it valid for Nepal forms
+    > Upload your photo — we’ll make it valid for Nepal forms
 
 Below the fold:
 
 - Links to:
-  - PP Size Validator
-  - Reduce photo size (<2MB)
-  - Simple edits
+    - PP Size Validator
+    - Reduce photo size (<2MB)
+    - Simple edits
 
-No tool card grid as the primary interaction.
+No tool grid as the primary interaction.
 
 ---
 
@@ -178,7 +191,7 @@ Each page targets **one intent only**.
 
 - Mobile-first design
 - Tailwind CSS
-- FilePond for uploads (mobile-optimized)
+- FilePond or equivalent mobile-friendly uploader
 - Desktop offers enhanced precision
 
 Wording:
@@ -200,7 +213,7 @@ Trust > revenue.
 
 ---
 
-## 9. Explicit Non-Goals (v1)
+## 9. Explicit Non-Goals (v1.x)
 
 Do NOT build:
 
@@ -227,9 +240,10 @@ Include on tool pages:
 
 ## 11. Success Criteria
 
-v1 is successful if:
+v1.2 is successful if:
 
 - Users complete task in < 60 seconds
+- Large phone photos (up to 20MB) are accepted safely
 - Validation rules are clearly understood
 - Users trust the output without confusion
 - Tool is usable without instructions
@@ -255,6 +269,6 @@ This project wins on:
 - Local specificity
 - Trust
 
-No feature creep.
-No generic positioning.
+No feature creep.  
+No generic positioning.  
 No compromise on simplicity.

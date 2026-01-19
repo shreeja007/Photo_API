@@ -4,32 +4,34 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Controller;
 use App\Http\Requests\PhotoUploadRequest;
 use App\Services\ImageProcessingService;
 use App\Services\ImageValidationService;
-use App\Services\TempFileService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
  * ValidateController handles photo validation for Nepal passport requirements.
- * 
+ *
  * POST /api/v1/validate
- * 
+ *
  * Validates:
- * - File type (JPG/JPEG)
- * - Image dimensions
+ * - File type (JPEG, PNG, WebP, GIF)
+ * - Image dimensions (max 8000x8000, min 200x200)
+ * - Megapixels (max 30MP)
  * - Aspect ratio (7:9 for 35mm x 45mm)
- * - File size (≤ 2MB)
+ * - File size (upload ≤ 20MB, output target ≤ 2MB)
+ *
+ * Does NOT validate (explicit):
+ * - Face detection (no ML)
+ * - Background color (no automatic verification)
  */
-class ValidateController extends Controller
+class ValidateController extends BaseApiController
 {
     public function __construct(
         private readonly ImageValidationService $validationService,
         private readonly ImageProcessingService $processingService,
-        private readonly TempFileService $tempFileService,
     ) {}
 
     /**
@@ -40,66 +42,81 @@ class ValidateController extends Controller
         try {
             $file = $request->file('photo');
 
-            // Basic upload validation
+            // Strict validation order per spec
             $uploadValidation = $this->validationService->validateUpload($file);
             if (!$uploadValidation['valid']) {
                 return $this->errorResponse($uploadValidation['errors']);
             }
 
-            // Read and validate image dimensions
-            $image = $this->processingService->read($file->getContent());
+            $info = $uploadValidation['info'];
+            $isGif = $info['is_gif'] ?? false;
 
-            $dimensionValidation = $this->validationService->validateDimensions($image);
-            if (!$dimensionValidation['valid']) {
-                return $this->errorResponse($dimensionValidation['errors']);
+            // For GIF: only pass-through is allowed, no validation needed
+            if ($isGif) {
+                return $this->successResponse(
+                    [
+                        'valid' => true,
+                        'is_gif' => true,
+                        'can_autofix' => false,
+                        'autofix_reason' => 'GIF images are only supported for pass-through download.',
+                    ],
+                    [
+                        'details' => [
+                            'dimensions' => [
+                                'width' => $info['width'],
+                                'height' => $info['height'],
+                            ],
+                            'file_size' => [
+                                'bytes' => $info['file_size'],
+                                'formatted' => $info['file_size_formatted'],
+                            ],
+                        ],
+                        'gif_note' => 'GIF cannot be transformed. To validate against passport requirements, please upload JPEG, PNG, or WebP.',
+                    ]
+                );
             }
 
+            // Only decode with Intervention after pre-validation passes
+            $image = $this->processingService->read($file->getContent());
+
+            $width = $image->width();
+            $height = $image->height();
+            $fileSize = (int) $info['file_size'];
+
             // Validate passport photo requirements
-            $fileSize = $file->getSize();
-            $passportValidation = $this->validationService->validatePassportPhoto($image, (int) $fileSize);
+            $passportValidation = $this->validationService->validatePassportPhoto($width, $height, $fileSize);
 
             // Check if auto-fix is possible
-            $autoCropAnalysis = $this->validationService->canSafelyAutoCrop($image);
+            $autoCropAnalysis = $this->validationService->canSafelyAutoCrop($width, $height);
 
-            return response()->json([
-                'success' => true,
-                'data' => [
+            return $this->successResponse(
+                [
                     'valid' => $passportValidation['valid'],
+                    'is_gif' => false,
                     'can_autofix' => !$passportValidation['valid'] && $autoCropAnalysis['safe'],
                     'autofix_reason' => $autoCropAnalysis['reason'],
                 ],
-                'errors' => $passportValidation['errors'],
-                'meta' => [
+                [
                     'warnings' => $passportValidation['warnings'],
                     'details' => $passportValidation['details'],
                     'requirements' => [
                         'size_mm' => '35mm × 45mm',
                         'aspect_ratio' => '7:9',
                         'max_file_size' => '2MB',
-                        'format' => 'JPG/JPEG',
+                        'formats' => 'JPG, PNG, WebP',
                     ],
-                ],
-            ]);
+                    'not_validated' => [
+                        'face_detection' => 'No ML-based face detection',
+                        'background_check' => 'No automatic background verification',
+                    ],
+                ]
+            );
         } catch (Throwable $e) {
             Log::error('Photo validation failed', [
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
             ]);
 
             return $this->errorResponse(['An error occurred while validating the photo.'], 500);
         }
-    }
-
-    /**
-     * Return a standardized error response.
-     */
-    private function errorResponse(array $errors, int $status = 422): JsonResponse
-    {
-        return response()->json([
-            'success' => false,
-            'data' => null,
-            'errors' => $errors,
-            'meta' => [],
-        ], $status);
     }
 }

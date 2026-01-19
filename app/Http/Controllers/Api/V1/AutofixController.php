@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Controller;
 use App\Http\Requests\PhotoUploadRequest;
 use App\Services\ImageProcessingService;
 use App\Services\ImageValidationService;
@@ -15,19 +14,22 @@ use Throwable;
 
 /**
  * AutofixController handles automatic photo correction.
- * 
+ *
  * POST /api/v1/autofix
- * 
+ *
  * Auto-fixes:
  * - Crops to correct aspect ratio (7:9) using center-weighted crop
  * - Returns "manual crop required" if unsafe
- * 
+ *
  * Does NOT:
  * - Aggressive zoom
  * - Distortion
- * - Face detection
+ * - Face detection (no ML)
+ *
+ * GIF Rule:
+ * - GIF + ANY transform → reject with error
  */
-class AutofixController extends Controller
+class AutofixController extends BaseApiController
 {
     public function __construct(
         private readonly ImageValidationService $validationService,
@@ -43,93 +45,105 @@ class AutofixController extends Controller
         try {
             $file = $request->file('photo');
 
-            // Basic upload validation
+            // Strict validation order
             $uploadValidation = $this->validationService->validateUpload($file);
             if (!$uploadValidation['valid']) {
                 return $this->errorResponse($uploadValidation['errors']);
             }
 
-            // Read and validate image dimensions
-            $image = $this->processingService->read($file->getContent());
+            $info = $uploadValidation['info'];
 
-            $dimensionValidation = $this->validationService->validateDimensions($image);
-            if (!$dimensionValidation['valid']) {
-                return $this->errorResponse($dimensionValidation['errors']);
+            // GIF cannot be transformed
+            if ($info['is_gif'] ?? false) {
+                return $this->gifTransformError();
             }
 
+            $continueEditing = $request->boolean('continue_editing', false);
+            $outputFormat = $this->validationService->normalizeOutputFormat(
+                $request->input('output_format', 'jpg')
+            );
+            $quality = $request->integer('quality', $this->validationService->getDefaultQuality($outputFormat));
+            $quality = $this->validationService->clampQuality($quality, $outputFormat);
+
+            // Load image with Intervention (safe after pre-validation)
+            $image = $this->processingService->read($file->getContent());
+
+            $originalWidth = $image->width();
+            $originalHeight = $image->height();
+
             // Check if auto-fix is safe
-            $autoCropAnalysis = $this->validationService->canSafelyAutoCrop($image);
+            $autoCropAnalysis = $this->validationService->canSafelyAutoCrop($originalWidth, $originalHeight);
 
             if (!$autoCropAnalysis['safe']) {
-                return response()->json([
-                    'success' => false,
-                    'data' => null,
-                    'errors' => [$autoCropAnalysis['reason']],
-                    'meta' => [
+                return $this->errorResponse(
+                    [$autoCropAnalysis['reason']],
+                    422,
+                    [
                         'action_required' => 'manual_crop',
                         'suggested_crop' => $autoCropAnalysis['crop_rect'],
-                    ],
-                ], 422);
+                    ]
+                );
             }
 
             // If no crop needed (already correct ratio)
             if ($autoCropAnalysis['crop_rect'] === null) {
-                // Still store the image for retrieval
-                $imageData = $this->processingService->encodeJpeg($image, 90);
-                $token = $this->tempFileService->store($imageData);
+                // Flatten alpha if outputting to JPEG
+                $needsFlatten = $outputFormat === 'jpg' && $this->validationService->hasAlphaChannel($info['mime_type']);
+                $imageData = $this->processingService->encode($image, $outputFormat, $quality, $needsFlatten);
+                $token = $this->tempFileService->store($imageData, $outputFormat, $continueEditing);
 
-                return response()->json([
-                    'success' => true,
-                    'data' => [
+                return $this->successResponse(
+                    [
                         'token' => $token,
                         'message' => 'Image already has correct aspect ratio.',
                         'changes_made' => false,
                     ],
-                    'errors' => [],
-                    'meta' => [
+                    [
                         'original_dimensions' => [
-                            'width' => $image->width(),
-                            'height' => $image->height(),
+                            'width' => $originalWidth,
+                            'height' => $originalHeight,
                         ],
                         'final_dimensions' => [
-                            'width' => $image->width(),
-                            'height' => $image->height(),
+                            'width' => $originalWidth,
+                            'height' => $originalHeight,
                         ],
+                        'output_format' => $outputFormat,
+                        'quality' => $quality,
+                        'file_size' => strlen($imageData),
+                        'file_size_formatted' => $this->validationService->formatBytes(strlen($imageData)),
                         'download_url' => url("/api/v1/file/{$token}"),
-                        'expires_in_seconds' => 30,
-                    ],
-                ]);
+                        'expires_in_seconds' => $continueEditing ? 600 : 30,
+                        'session_mode' => $continueEditing,
+                    ]
+                );
             }
 
             // Apply the crop
-            $originalWidth = $image->width();
-            $originalHeight = $image->height();
-
             $image = $this->processingService->cropToPassportRatio($image, $autoCropAnalysis['crop_rect']);
 
-            // Encode and store
-            $imageData = $this->processingService->encodeJpeg($image, 90);
+            // Encode
+            $needsFlatten = $outputFormat === 'jpg' && $this->validationService->hasAlphaChannel($info['mime_type']);
+            $imageData = $this->processingService->encode($image, $outputFormat, $quality, $needsFlatten);
 
             // Check file size and reduce if needed
-            if (strlen($imageData) > ImageValidationService::MAX_FILE_SIZE_BYTES) {
-                $reduction = $this->processingService->reduceToUnder2MB($image);
+            if (strlen($imageData) > ImageValidationService::MAX_OUTPUT_SIZE_BYTES) {
+                $reduction = $this->processingService->reduceToUnder2MB($image, $outputFormat);
                 if (!$reduction['success']) {
                     return $this->errorResponse([$reduction['error']], 422);
                 }
                 $imageData = $reduction['data'];
+                $outputFormat = $reduction['format'];
             }
 
-            $token = $this->tempFileService->store($imageData);
+            $token = $this->tempFileService->store($imageData, $outputFormat, $continueEditing);
 
-            return response()->json([
-                'success' => true,
-                'data' => [
+            return $this->successResponse(
+                [
                     'token' => $token,
                     'message' => 'Photo cropped to correct aspect ratio.',
                     'changes_made' => true,
                 ],
-                'errors' => [],
-                'meta' => [
+                [
                     'original_dimensions' => [
                         'width' => $originalWidth,
                         'height' => $originalHeight,
@@ -139,32 +153,21 @@ class AutofixController extends Controller
                         'height' => $image->height(),
                     ],
                     'crop_applied' => $autoCropAnalysis['crop_rect'],
+                    'output_format' => $outputFormat,
+                    'quality' => $quality,
                     'file_size' => strlen($imageData),
                     'file_size_formatted' => $this->validationService->formatBytes(strlen($imageData)),
                     'download_url' => url("/api/v1/file/{$token}"),
-                    'expires_in_seconds' => 30,
-                ],
-            ]);
+                    'expires_in_seconds' => $continueEditing ? 600 : 30,
+                    'session_mode' => $continueEditing,
+                ]
+            );
         } catch (Throwable $e) {
             Log::error('Photo autofix failed', [
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
             ]);
 
             return $this->errorResponse(['An error occurred while processing the photo.'], 500);
         }
-    }
-
-    /**
-     * Return a standardized error response.
-     */
-    private function errorResponse(array $errors, int $status = 422): JsonResponse
-    {
-        return response()->json([
-            'success' => false,
-            'data' => null,
-            'errors' => $errors,
-            'meta' => [],
-        ], $status);
     }
 }

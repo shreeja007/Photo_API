@@ -1,153 +1,247 @@
-<!DOCTYPE html>
-<html lang="en">
+@extends('layouts.app')
 
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nepal Passport Size Photo Validator | 35mm x 45mm Photo Tool</title>
-    <meta name="description"
-        content="Validate and fix your passport photo for Nepal government forms. Check if your photo meets 35mm x 45mm requirements. Free, instant, and private.">
-    <meta name="keywords"
-        content="Nepal passport photo, 35x45mm photo, Nepal form photo, passport photo validator, Nepal government photo">
-    <link rel="canonical" href="{{ url('/nepal-pp-size-photo') }}">
+@section('title', 'Nepal Passport Size Photo Validator - 35mm × 45mm')
+@section('description', 'Validate your photo against Nepal passport requirements. Check 35mm × 45mm dimensions, aspect ratio 7:9, and file size under 2MB.')
 
-    <!-- Open Graph -->
-    <meta property="og:title" content="Nepal Passport Size Photo Validator">
-    <meta property="og:description"
-        content="Validate your passport photo for Nepal government forms instantly. Free and private.">
-    <meta property="og:type" content="website">
-    <meta property="og:url" content="{{ url('/nepal-pp-size-photo') }}">
+@section('content')
+<div class="max-w-3xl mx-auto">
+    <div class="text-center mb-8">
+        <h1 class="text-3xl font-bold text-gray-900 mb-4">
+            Nepal Passport Size Photo Validator
+        </h1>
+        <p class="text-gray-600">
+            Check if your photo meets Nepal passport photo requirements:
+            <strong>35mm × 45mm</strong> (aspect ratio 7:9), file size <strong>under 2MB</strong>.
+        </p>
+    </div>
 
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-</head>
+    <!-- Requirements Box -->
+    <div class="bg-blue-50 border border-blue-200 rounded-xl p-6 mb-8">
+        <h2 class="font-semibold text-blue-900 mb-3">Nepal Passport Photo Requirements</h2>
+        <ul class="text-sm text-blue-800 space-y-1">
+            <li>✓ Size: 35mm × 45mm (aspect ratio 7:9)</li>
+            <li>✓ File size: Under 2MB</li>
+            <li>✓ Background: Plain white or light-colored</li>
+            <li>✓ Face position: Centered, clearly visible</li>
+            <li>✓ Formats: JPG, PNG, WebP</li>
+        </ul>
+        <p class="text-xs text-blue-600 mt-3">
+            Note: This tool validates dimensions and file size only. Background color and face position are not automatically verified.
+        </p>
+    </div>
 
-<body class="bg-gray-50 min-h-screen">
-    <main class="container mx-auto px-4 py-8 max-w-2xl">
-        <!-- Hero Section -->
-        <div class="text-center mb-8">
-            <h1 class="text-3xl md:text-4xl font-bold text-gray-900 mb-4">
-                Nepal Passport Size Photo Validator
-            </h1>
-            <p class="text-lg text-gray-600">
-                Check if your photo meets Nepal government form requirements instantly.
-            </p>
+    <!-- Validator Tool -->
+    <div x-data="ppValidator()">
+        <!-- Upload Zone -->
+        <div
+            x-show="!result && !processing"
+            x-on:drop.prevent="handleDrop($event)"
+            x-on:dragover.prevent="dragOver = true"
+            x-on:dragleave.prevent="dragOver = false"
+            :class="{ 'drag-over': dragOver }"
+            class="upload-zone border-2 border-dashed border-gray-300 rounded-xl p-12 text-center cursor-pointer hover:border-primary hover:bg-blue-50"
+            x-on:click="$refs.fileInput.click()"
+        >
+            <input
+                type="file"
+                x-ref="fileInput"
+                x-on:change="handleFileSelect($event)"
+                accept="image/jpeg,image/png,image/webp"
+                class="hidden"
+            >
+
+            <svg class="w-16 h-16 mx-auto mb-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+            <p class="text-lg font-medium text-gray-700 mb-2">Drop your passport photo here</p>
+            <p class="text-sm text-gray-500">or click to browse</p>
         </div>
 
-        <!-- Upload Box -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-8">
-            <div id="upload-area"
-                class="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center cursor-pointer hover:border-blue-500 transition-colors">
-                <div class="mb-4">
-                    <svg class="mx-auto h-12 w-12 text-gray-400" stroke="currentColor" fill="none"
-                        viewBox="0 0 48 48">
-                        <path
-                            d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02"
-                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
+        <!-- Processing -->
+        <div x-show="processing" class="bg-white rounded-xl shadow-sm border p-12 text-center">
+            <div class="animate-spin w-12 h-12 border-4 border-primary border-t-transparent rounded-full mx-auto mb-4"></div>
+            <p class="text-gray-600">Validating your photo...</p>
+        </div>
+
+        <!-- Error -->
+        <div x-show="error" class="bg-red-50 border border-red-200 rounded-xl p-6">
+            <p class="text-red-700" x-text="error"></p>
+            <button x-on:click="reset()" class="mt-4 text-sm text-red-600 hover:underline">Try again</button>
+        </div>
+
+        <!-- Result -->
+        <div x-show="result" class="bg-white rounded-xl shadow-sm border overflow-hidden">
+            <!-- Header -->
+            <div class="p-6 border-b" :class="result?.data?.valid ? 'bg-green-50' : 'bg-red-50'">
+                <div class="flex items-center">
+                    <template x-if="result?.data?.valid">
+                        <div class="flex items-center text-green-700">
+                            <svg class="w-10 h-10 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <div>
+                                <h3 class="text-xl font-bold">Valid for Nepal Forms</h3>
+                                <p class="text-sm opacity-75">Your photo meets the requirements</p>
+                            </div>
+                        </div>
+                    </template>
+                    <template x-if="!result?.data?.valid">
+                        <div class="flex items-center text-red-700">
+                            <svg class="w-10 h-10 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <div>
+                                <h3 class="text-xl font-bold">Not Valid</h3>
+                                <p class="text-sm opacity-75">Photo needs adjustments</p>
+                            </div>
+                        </div>
+                    </template>
                 </div>
-                <p class="text-gray-600 mb-2">
-                    <span class="font-semibold text-blue-600">Click to upload</span> or drag and drop
-                </p>
-                <p class="text-sm text-gray-500">JPG/JPEG only, max 10MB</p>
-                <input type="file" id="photo-input" accept="image/jpeg,image/jpg" class="hidden">
             </div>
 
-            <!-- Privacy Notice -->
-            <p class="mt-4 text-xs text-gray-500 text-center">
-                🔒 Your photo is processed instantly and deleted within 30 seconds. Nothing is stored.
-            </p>
+            <!-- Details -->
+            <div class="p-6">
+                <!-- Errors -->
+                <template x-if="result?.errors?.length > 0">
+                    <div class="mb-6">
+                        <h4 class="font-medium text-red-800 mb-2">Issues Found:</h4>
+                        <ul class="text-red-700 text-sm space-y-1">
+                            <template x-for="err in result.errors" :key="err">
+                                <li class="flex items-start">
+                                    <span class="mr-2">✗</span>
+                                    <span x-text="err"></span>
+                                </li>
+                            </template>
+                        </ul>
+                    </div>
+                </template>
+
+                <!-- Warnings -->
+                <template x-if="result?.meta?.warnings?.length > 0">
+                    <div class="mb-6">
+                        <h4 class="font-medium text-yellow-700 mb-2">Warnings:</h4>
+                        <ul class="text-yellow-700 text-sm space-y-1">
+                            <template x-for="warn in result.meta.warnings" :key="warn">
+                                <li class="flex items-start">
+                                    <span class="mr-2">⚠</span>
+                                    <span x-text="warn"></span>
+                                </li>
+                            </template>
+                        </ul>
+                    </div>
+                </template>
+
+                <!-- Check Results -->
+                <div class="bg-gray-50 rounded-lg p-4">
+                    <h4 class="font-medium text-gray-700 mb-3">Validation Details:</h4>
+                    <div class="space-y-2 text-sm">
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Dimensions:</span>
+                            <span x-text="`${result?.meta?.details?.dimensions?.width}×${result?.meta?.details?.dimensions?.height}px`"></span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Aspect Ratio:</span>
+                            <span :class="result?.meta?.details?.aspect_ratio?.valid ? 'text-green-600' : 'text-red-600'">
+                                <span x-text="result?.meta?.details?.aspect_ratio?.valid ? '✓ ' : '✗ '"></span>
+                                <span x-text="result?.meta?.details?.aspect_ratio?.actual"></span>
+                                <span class="text-gray-400">(target: 0.7778)</span>
+                            </span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">File Size:</span>
+                            <span :class="result?.meta?.details?.file_size?.valid ? 'text-green-600' : 'text-red-600'">
+                                <span x-text="result?.meta?.details?.file_size?.valid ? '✓ ' : '✗ '"></span>
+                                <span x-text="result?.meta?.details?.file_size?.formatted"></span>
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Auto-fix suggestion -->
+                <template x-if="!result?.data?.valid && result?.data?.can_autofix">
+                    <div class="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                        <p class="text-blue-800 text-sm mb-3">
+                            <strong>Good news!</strong> This photo can be automatically fixed to meet the requirements.
+                        </p>
+                        <a
+                            href="{{ route('home') }}"
+                            class="inline-block bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700"
+                        >
+                            Auto-Fix This Photo →
+                        </a>
+                    </div>
+                </template>
+
+                <!-- Manual crop suggestion -->
+                <template x-if="!result?.data?.valid && !result?.data?.can_autofix && result?.data?.autofix_reason">
+                    <div class="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
+                        <p class="text-yellow-800 text-sm" x-text="result?.data?.autofix_reason"></p>
+                        <a
+                            href="{{ route('tool.photo-editor') }}"
+                            class="inline-block mt-3 bg-yellow-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-yellow-700"
+                        >
+                            Open in Photo Editor →
+                        </a>
+                    </div>
+                </template>
+            </div>
+
+            <!-- Footer -->
+            <div class="border-t p-4">
+                <button x-on:click="reset()" class="text-gray-600 hover:text-primary text-sm">
+                    ← Validate another photo
+                </button>
+            </div>
         </div>
+    </div>
+</div>
+@endsection
 
-        <!-- Results Area (hidden by default) -->
-        <div id="results-area" class="hidden bg-white rounded-lg shadow-md p-6 mb-8">
-            <div id="results-content"></div>
-        </div>
+@push('scripts')
+<script>
+function ppValidator() {
+    return {
+        dragOver: false,
+        processing: false,
+        error: null,
+        result: null,
 
-        <!-- Requirements Info -->
-        <div class="bg-white rounded-lg shadow-md p-6 mb-8">
-            <h2 class="text-xl font-bold text-gray-900 mb-4">Nepal Passport Photo Requirements</h2>
-            <ul class="space-y-3 text-gray-600">
-                <li class="flex items-start">
-                    <span class="text-green-500 mr-2">✓</span>
-                    <span><strong>Size:</strong> 35mm × 45mm (aspect ratio 7:9)</span>
-                </li>
-                <li class="flex items-start">
-                    <span class="text-green-500 mr-2">✓</span>
-                    <span><strong>File Size:</strong> Maximum 2MB</span>
-                </li>
-                <li class="flex items-start">
-                    <span class="text-green-500 mr-2">✓</span>
-                    <span><strong>Format:</strong> JPG/JPEG only</span>
-                </li>
-                <li class="flex items-start">
-                    <span class="text-green-500 mr-2">✓</span>
-                    <span><strong>Background:</strong> Plain white or light-colored</span>
-                </li>
-                <li class="flex items-start">
-                    <span class="text-green-500 mr-2">✓</span>
-                    <span><strong>Face:</strong> Centered and clearly visible</span>
-                </li>
-            </ul>
-        </div>
+        handleDrop(event) {
+            this.dragOver = false;
+            const file = event.dataTransfer.files[0];
+            if (file) this.validateFile(file);
+        },
 
-        <!-- Disclaimer -->
-        <div class="text-center text-sm text-gray-500">
-            <p>
-                This tool follows commonly used Nepal form photo requirements.<br>
-                Always verify specific form instructions before submission.
-            </p>
-        </div>
-    </main>
+        handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (file) this.validateFile(file);
+        },
 
-    <script>
-        // Basic upload handling - Frontend will be built separately
-        document.getElementById('upload-area').addEventListener('click', () => {
-            document.getElementById('photo-input').click();
-        });
+        async validateFile(file) {
+            const check = checkFileSize(file);
+            if (!check.valid) {
+                this.error = check.error;
+                return;
+            }
 
-        document.getElementById('photo-input').addEventListener('change', async (e) => {
-            const file = e.target.files[0];
-            if (!file) return;
-
-            const formData = new FormData();
-            formData.append('photo', file);
+            this.processing = true;
+            this.error = null;
 
             try {
-                const response = await fetch('/api/v1/validate', {
-                    method: 'POST',
-                    body: formData
-                });
-                const result = await response.json();
-
-                const resultsArea = document.getElementById('results-area');
-                const resultsContent = document.getElementById('results-content');
-
-                if (result.success && result.data.valid) {
-                    resultsContent.innerHTML = `
-                        <div class="text-center">
-                            <div class="text-green-500 text-5xl mb-4">✓</div>
-                            <h3 class="text-xl font-bold text-green-700 mb-2">Valid for Nepal Forms</h3>
-                            <p class="text-gray-600">Your photo meets all requirements.</p>
-                        </div>
-                    `;
-                } else {
-                    const errors = result.errors.map(e => `<li class="text-red-600">• ${e}</li>`).join('');
-                    resultsContent.innerHTML = `
-                        <div class="text-center">
-                            <div class="text-red-500 text-5xl mb-4">✗</div>
-                            <h3 class="text-xl font-bold text-red-700 mb-2">Not Valid</h3>
-                            <ul class="text-left mt-4">${errors}</ul>
-                            ${result.data?.can_autofix ? '<button onclick="window.location.href=\'/nepal-pp-size-photo\'" class="mt-4 bg-blue-600 text-white px-6 py-2 rounded hover:bg-blue-700">Auto-Fix Available</button>' : ''}
-                        </div>
-                    `;
-                }
-
-                resultsArea.classList.remove('hidden');
-            } catch (error) {
-                console.error('Validation failed:', error);
+                const response = await uploadFile('/validate', file);
+                this.result = response;
+            } catch (err) {
+                this.error = err.errors?.[0] || 'Validation failed';
+            } finally {
+                this.processing = false;
             }
-        });
-    </script>
-</body>
+        },
 
-</html>
+        reset() {
+            this.result = null;
+            this.error = null;
+        }
+    };
+}
+</script>
+@endpush

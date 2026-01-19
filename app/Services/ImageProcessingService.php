@@ -10,27 +10,36 @@ use InvalidArgumentException;
 
 /**
  * ImageProcessingService handles image manipulation operations.
- * 
+ *
  * Uses Intervention Image v3 with GD driver.
- * 
+ *
  * Supported operations (v1):
  * - Crop to rectangle
  * - Rotate (90, 180, 270 degrees)
  * - Flip (horizontal, vertical)
  * - Black & white conversion
  * - Quality reduction for file size
+ *
+ * Output formats supported:
+ * - JPEG (jpg)
+ * - PNG
+ * - WebP
+ *
+ * GIF rules:
+ * - GIF + no transforms → allow pass-through
+ * - GIF + ANY transform → reject with error
  */
 class ImageProcessingService
 {
     /**
-     * Target aspect ratio for passport photos
+     * Target aspect ratio for passport photos (7:9)
      */
     private const TARGET_RATIO = 7 / 9;
 
     /**
-     * Maximum file size in bytes (2MB)
+     * Maximum output file size in bytes (2MB)
      */
-    private const MAX_FILE_SIZE = 2 * 1024 * 1024;
+    private const MAX_OUTPUT_SIZE = 2 * 1024 * 1024;
 
     /**
      * Minimum quality threshold (don't go below this)
@@ -59,7 +68,7 @@ class ImageProcessingService
 
     /**
      * Read an image from binary data.
-     * 
+     *
      * @param string $data Binary image data
      * @return ImageInterface
      */
@@ -70,7 +79,7 @@ class ImageProcessingService
 
     /**
      * Read an image from file path.
-     * 
+     *
      * @param string $path File path
      * @return ImageInterface
      */
@@ -82,7 +91,7 @@ class ImageProcessingService
     /**
      * Crop image to passport photo aspect ratio (7:9).
      * Uses center-weighted crop.
-     * 
+     *
      * @param ImageInterface $image
      * @param array|null $cropRect Optional specific crop rectangle [x, y, width, height]
      * @return ImageInterface
@@ -119,7 +128,7 @@ class ImageProcessingService
 
     /**
      * Crop image to a specific rectangle.
-     * 
+     *
      * @param ImageInterface $image
      * @param int $x X offset
      * @param int $y Y offset
@@ -150,7 +159,7 @@ class ImageProcessingService
 
     /**
      * Rotate image by specified degrees.
-     * 
+     *
      * @param ImageInterface $image
      * @param int $degrees Must be 90, 180, or 270 (or negative equivalents)
      * @return ImageInterface
@@ -171,7 +180,7 @@ class ImageProcessingService
 
     /**
      * Flip image horizontally or vertically.
-     * 
+     *
      * @param ImageInterface $image
      * @param string $direction 'horizontal' or 'vertical' (or 'h'/'v')
      * @return ImageInterface
@@ -195,7 +204,7 @@ class ImageProcessingService
 
     /**
      * Convert image to black and white (grayscale).
-     * 
+     *
      * @param ImageInterface $image
      * @return ImageInterface
      */
@@ -205,31 +214,89 @@ class ImageProcessingService
     }
 
     /**
+     * Encode image to specified format.
+     *
+     * @param ImageInterface $image
+     * @param string $format Output format (jpg, png, webp)
+     * @param int $quality Quality (1-100 for jpg/webp, 0-9 for png)
+     * @param bool $flattenAlpha Whether to flatten alpha on white background (for jpg output)
+     * @return string Binary image data
+     */
+    public function encode(ImageInterface $image, string $format = 'jpg', int $quality = 85, bool $flattenAlpha = true): string
+    {
+        $format = strtolower($format);
+
+        // For JPEG: flatten alpha channel on white background if needed
+        if ($format === 'jpg' || $format === 'jpeg') {
+            if ($flattenAlpha) {
+                // Intervention Image v3: blendTransparency flattens alpha on specified color
+                $image = $image->blendTransparency('ffffff');
+            }
+            return (string) $image->toJpeg($quality);
+        }
+
+        if ($format === 'png') {
+            return (string) $image->toPng();
+        }
+
+        if ($format === 'webp') {
+            return (string) $image->toWebp($quality);
+        }
+
+        // Default to JPEG
+        return (string) $image->toJpeg($quality);
+    }
+
+    /**
      * Encode image to JPEG with specified quality.
-     * 
+     *
      * @param ImageInterface $image
      * @param int $quality Quality 1-100
      * @return string Binary JPEG data
      */
     public function encodeJpeg(ImageInterface $image, int $quality = 85): string
     {
-        return (string) $image->toJpeg($quality);
+        return $this->encode($image, 'jpg', $quality);
+    }
+
+    /**
+     * Encode image to PNG.
+     *
+     * @param ImageInterface $image
+     * @return string Binary PNG data
+     */
+    public function encodePng(ImageInterface $image): string
+    {
+        return $this->encode($image, 'png');
+    }
+
+    /**
+     * Encode image to WebP with specified quality.
+     *
+     * @param ImageInterface $image
+     * @param int $quality Quality 1-100
+     * @return string Binary WebP data
+     */
+    public function encodeWebp(ImageInterface $image, int $quality = 80): string
+    {
+        return $this->encode($image, 'webp', $quality);
     }
 
     /**
      * Reduce image file size to be under 2MB.
      * Iteratively reduces quality until target is reached.
-     * 
+     *
      * @param ImageInterface $image
+     * @param string $format Output format
      * @return array{success: bool, data: string|null, steps: array, original_size: int, final_size: int, final_quality: int, error: string|null}
      */
-    public function reduceToUnder2MB(ImageInterface $image): array
+    public function reduceToUnder2MB(ImageInterface $image, string $format = 'jpg'): array
     {
         $steps = [];
         $quality = self::START_QUALITY;
 
         // First, encode at starting quality to get baseline
-        $data = $this->encodeJpeg($image, $quality);
+        $data = $this->encode($image, $format, $quality);
         $originalSize = strlen($data);
 
         $steps[] = [
@@ -239,7 +306,7 @@ class ImageProcessingService
         ];
 
         // If already under limit, return
-        if (strlen($data) <= self::MAX_FILE_SIZE) {
+        if (strlen($data) <= self::MAX_OUTPUT_SIZE) {
             return [
                 'success' => true,
                 'data' => $data,
@@ -247,22 +314,27 @@ class ImageProcessingService
                 'original_size' => $originalSize,
                 'final_size' => strlen($data),
                 'final_quality' => $quality,
+                'format' => $format,
                 'error' => null,
             ];
         }
 
-        // Iteratively reduce quality
-        while ($quality > self::MIN_QUALITY) {
-            $quality -= self::QUALITY_STEP;
-            $data = $this->encodeJpeg($image, $quality);
+        // PNG doesn't have quality adjustment, so we skip iterative reduction for PNG
+        if ($format === 'png') {
+            // Try converting to JPEG instead
+            $format = 'jpg';
+            $data = $this->encode($image, $format, $quality);
 
             $steps[] = [
+                'action' => 'format_change',
+                'from' => 'png',
+                'to' => 'jpg',
                 'quality' => $quality,
                 'size' => strlen($data),
                 'size_formatted' => $this->formatBytes(strlen($data)),
             ];
 
-            if (strlen($data) <= self::MAX_FILE_SIZE) {
+            if (strlen($data) <= self::MAX_OUTPUT_SIZE) {
                 return [
                     'success' => true,
                     'data' => $data,
@@ -270,6 +342,32 @@ class ImageProcessingService
                     'original_size' => $originalSize,
                     'final_size' => strlen($data),
                     'final_quality' => $quality,
+                    'format' => $format,
+                    'error' => null,
+                ];
+            }
+        }
+
+        // Iteratively reduce quality
+        while ($quality > self::MIN_QUALITY) {
+            $quality -= self::QUALITY_STEP;
+            $data = $this->encode($image, $format, $quality);
+
+            $steps[] = [
+                'quality' => $quality,
+                'size' => strlen($data),
+                'size_formatted' => $this->formatBytes(strlen($data)),
+            ];
+
+            if (strlen($data) <= self::MAX_OUTPUT_SIZE) {
+                return [
+                    'success' => true,
+                    'data' => $data,
+                    'steps' => $steps,
+                    'original_size' => $originalSize,
+                    'final_size' => strlen($data),
+                    'final_quality' => $quality,
+                    'format' => $format,
                     'error' => null,
                 ];
             }
@@ -285,10 +383,10 @@ class ImageProcessingService
             $newHeight = (int) round($height * $scaleFactor);
 
             // Clone and resize
-            $resized = Image::read($this->encodeJpeg($image, 100));
+            $resized = Image::read($this->encode($image, $format, 100));
             $resized->resize($newWidth, $newHeight);
 
-            $data = $this->encodeJpeg($resized, self::MIN_QUALITY);
+            $data = $this->encode($resized, $format, self::MIN_QUALITY);
 
             $steps[] = [
                 'action' => 'resize',
@@ -298,7 +396,7 @@ class ImageProcessingService
                 'size_formatted' => $this->formatBytes(strlen($data)),
             ];
 
-            if (strlen($data) <= self::MAX_FILE_SIZE) {
+            if (strlen($data) <= self::MAX_OUTPUT_SIZE) {
                 return [
                     'success' => true,
                     'data' => $data,
@@ -306,6 +404,7 @@ class ImageProcessingService
                     'original_size' => $originalSize,
                     'final_size' => strlen($data),
                     'final_quality' => self::MIN_QUALITY,
+                    'format' => $format,
                     'error' => null,
                 ];
             }
@@ -321,13 +420,14 @@ class ImageProcessingService
             'original_size' => $originalSize,
             'final_size' => strlen($data),
             'final_quality' => self::MIN_QUALITY,
+            'format' => $format,
             'error' => 'Unable to reduce file size to under 2MB without unacceptable quality loss.',
         ];
     }
 
     /**
      * Apply an edit operation to an image.
-     * 
+     *
      * @param ImageInterface $image
      * @param string $operation Operation name
      * @param array $params Operation parameters
@@ -360,12 +460,37 @@ class ImageProcessingService
     }
 
     /**
+     * Get MIME type for format.
+     */
+    public function getMimeType(string $format): string
+    {
+        return match ($format) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            default => 'image/jpeg',
+        };
+    }
+
+    /**
+     * Get file extension for format.
+     */
+    public function getExtension(string $format): string
+    {
+        return match ($format) {
+            'jpeg' => 'jpg',
+            default => $format,
+        };
+    }
+
+    /**
      * Format bytes to human-readable string.
-     * 
+     *
      * @param int $bytes
      * @return string
      */
-    private function formatBytes(int $bytes): string
+    public function formatBytes(int $bytes): string
     {
         if ($bytes < 1024) {
             return $bytes . ' B';

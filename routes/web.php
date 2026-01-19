@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ToolController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -13,9 +14,7 @@ use Illuminate\Support\Facades\Route;
 */
 
 // Homepage
-Route::get('/', function () {
-    return view('welcome');
-})->name('home');
+Route::get('/', [ToolController::class, 'home'])->name('home');
 
 /*
 |--------------------------------------------------------------------------
@@ -26,19 +25,16 @@ Route::get('/', function () {
 */
 
 // Nepal Passport Size Photo Validator (PRIMARY tool)
-Route::get('/nepal-pp-size-photo', function () {
-    return view('tools.nepal-pp-size');
-})->name('tool.nepal-pp-size');
+Route::get('/nepal-pp-size-photo', [ToolController::class, 'nepalPpSize'])
+    ->name('tool.nepal-pp-size');
 
 // Photo Size Reducer (< 2MB)
-Route::get('/reduce-photo-size-2mb', function () {
-    return view('tools.reduce-size');
-})->name('tool.reduce-size');
+Route::get('/reduce-photo-size-2mb', [ToolController::class, 'reduceSize'])
+    ->name('tool.reduce-size');
 
 // Form Photo Editor Nepal
-Route::get('/form-photo-editor-nepal', function () {
-    return view('tools.photo-editor');
-})->name('tool.photo-editor');
+Route::get('/form-photo-editor-nepal', [ToolController::class, 'photoEditor'])
+    ->name('tool.photo-editor');
 
 /*
 |--------------------------------------------------------------------------

@@ -5,20 +5,24 @@ declare(strict_types=1);
 namespace App\Services;
 
 use Illuminate\Http\UploadedFile;
-use Intervention\Image\Interfaces\ImageInterface;
-use Intervention\Image\Laravel\Facades\Image;
 
 /**
  * ImageValidationService handles validation of uploaded images.
- * 
+ *
  * Nepal passport photo requirements:
  * - Size: 35mm × 45mm (aspect ratio 7:9)
- * - File size: ≤ 2MB
- * - Format: JPG/JPEG
- * 
+ * - Output file size: ≤ 2MB
+ * - Upload file size: ≤ 20MB
+ *
  * Security considerations:
  * - Max dimensions: 8000x8000 to prevent decompression bombs
- * - Memory limits enforced to prevent OOM
+ * - Max megapixels: 30MP
+ * - Pre-validation with getimagesize() before Intervention decoding
+ *
+ * What is NOT auto-validated (explicit):
+ * - No ML-based face detection
+ * - No background detection
+ * - No automatic quality assessment
  */
 class ImageValidationService
 {
@@ -35,32 +39,49 @@ class ImageValidationService
     public const ASPECT_RATIO_HEIGHT = 9;
 
     /**
-     * Maximum file size in bytes (2MB)
+     * Maximum upload file size in bytes (20MB)
      */
-    public const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024;
+    public const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024;
 
     /**
-     * Maximum image dimensions to prevent decompression bombs.
-     * 8000x8000 = 64 megapixels, which at 4 bytes per pixel = 256MB uncompressed.
-     * This is a reasonable limit that allows high-res photos while preventing abuse.
+     * Maximum output file size in bytes (2MB)
+     */
+    public const MAX_OUTPUT_SIZE_BYTES = 2 * 1024 * 1024;
+
+    /**
+     * Maximum megapixels (30MP)
+     */
+    public const MAX_MEGAPIXELS = 30;
+
+    /**
+     * Maximum image dimension in pixels (8000px)
      */
     public const MAX_DIMENSION_PX = 8000;
 
     /**
      * Minimum image dimensions for a usable passport photo
-     * (approximately 150 DPI minimum for print quality)
      */
     public const MIN_DIMENSION_PX = 200;
 
     /**
-     * Allowed MIME types
+     * Allowed input MIME types
      */
-    public const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/jpg'];
+    public const ALLOWED_MIME_TYPES = [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+    ];
 
     /**
      * Allowed file extensions
      */
-    public const ALLOWED_EXTENSIONS = ['jpg', 'jpeg'];
+    public const ALLOWED_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+
+    /**
+     * Allowed output formats (normalize jpeg -> jpg)
+     */
+    public const ALLOWED_OUTPUT_FORMATS = ['jpg', 'png', 'webp'];
 
     /**
      * Aspect ratio tolerance for validation (5%)
@@ -68,93 +89,190 @@ class ImageValidationService
     public const ASPECT_RATIO_TOLERANCE = 0.05;
 
     /**
-     * Validate an uploaded file for basic requirements.
-     * 
+     * JPEG quality settings
+     */
+    public const JPEG_QUALITY_DEFAULT = 85;
+    public const JPEG_QUALITY_MIN = 82;
+    public const JPEG_QUALITY_MAX = 88;
+
+    /**
+     * WebP quality settings
+     */
+    public const WEBP_QUALITY_DEFAULT = 80;
+    public const WEBP_QUALITY_MIN = 75;
+    public const WEBP_QUALITY_MAX = 85;
+
+    /**
+     * Validate an uploaded file using strict order.
+     *
+     * Order:
+     * 1. File size check (≤ 20 MB)
+     * 2. MIME allowlist check
+     * 3. getimagesize() for dimensions & megapixels
+     * 4. Reject if megapixels > 30 or dimension > 8000
+     *
      * @param UploadedFile $file
-     * @return array{valid: bool, errors: array<string>}
+     * @return array{valid: bool, errors: array<string>, info: array}
      */
     public function validateUpload(UploadedFile $file): array
     {
         $errors = [];
+        $info = [];
 
-        // Check MIME type
+        // Step 1: File size check FIRST
+        $fileSize = $file->getSize();
+        $info['file_size'] = $fileSize;
+        $info['file_size_formatted'] = $this->formatBytes((int) $fileSize);
+
+        if ($fileSize > self::MAX_UPLOAD_SIZE_BYTES) {
+            $errors[] = sprintf(
+                'File too large. Maximum upload size is %s. Your file: %s.',
+                $this->formatBytes(self::MAX_UPLOAD_SIZE_BYTES),
+                $this->formatBytes((int) $fileSize)
+            );
+            // Return immediately - don't process further
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
+        }
+
+        // Step 2: MIME allowlist check
         $mimeType = $file->getMimeType();
+        $info['mime_type'] = $mimeType;
+
         if (!in_array($mimeType, self::ALLOWED_MIME_TYPES, true)) {
-            $errors[] = 'Invalid file type. Only JPG/JPEG images are allowed.';
+            $errors[] = sprintf(
+                'Unsupported file type: %s. Allowed types: JPEG, PNG, WebP, GIF.',
+                $mimeType ?? 'unknown'
+            );
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
         }
 
         // Check extension
         $extension = strtolower($file->getClientOriginalExtension());
+        $info['extension'] = $extension;
+
         if (!in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
-            $errors[] = 'Invalid file extension. Only .jpg and .jpeg extensions are allowed.';
+            $errors[] = sprintf(
+                'Invalid file extension: .%s. Allowed: .jpg, .jpeg, .png, .webp, .gif.',
+                $extension
+            );
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
         }
 
-        // Check file size (initial upload check)
-        if ($file->getSize() > self::MAX_FILE_SIZE_BYTES * 5) {
-            // Allow up to 10MB upload for processing, but final must be <2MB
-            $errors[] = 'File is too large. Maximum upload size is 10MB.';
+        // Step 3: getimagesize() MUST succeed
+        $tempPath = $file->getRealPath();
+        $imageInfo = @getimagesize($tempPath);
+
+        if ($imageInfo === false) {
+            $errors[] = 'Unable to read image. File may be corrupted or not a valid image.';
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
         }
 
-        return [
-            'valid' => empty($errors),
-            'errors' => $errors,
-        ];
-    }
+        $width = $imageInfo[0];
+        $height = $imageInfo[1];
+        $megapixels = ($width * $height) / 1_000_000;
 
-    /**
-     * Validate image dimensions.
-     * 
-     * @param ImageInterface $image
-     * @return array{valid: bool, errors: array<string>, dimensions: array{width: int, height: int}}
-     */
-    public function validateDimensions(ImageInterface $image): array
-    {
-        $errors = [];
-        $width = $image->width();
-        $height = $image->height();
+        $info['width'] = $width;
+        $info['height'] = $height;
+        $info['megapixels'] = round($megapixels, 2);
+        $info['is_gif'] = $mimeType === 'image/gif';
 
-        // Check maximum dimensions (decompression bomb protection)
+        // Step 4a: Megapixel check (BEFORE Intervention decodes)
+        if ($megapixels > self::MAX_MEGAPIXELS) {
+            $errors[] = sprintf(
+                'Image too large: %.1f megapixels. Maximum allowed: %d megapixels.',
+                $megapixels,
+                self::MAX_MEGAPIXELS
+            );
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
+        }
+
+        // Step 4b: Dimension safety cap
         if ($width > self::MAX_DIMENSION_PX || $height > self::MAX_DIMENSION_PX) {
             $errors[] = sprintf(
-                'Image dimensions too large. Maximum allowed is %dx%d pixels.',
+                'Image dimensions too large: %dx%d. Maximum allowed: %dx%d pixels.',
+                $width,
+                $height,
                 self::MAX_DIMENSION_PX,
                 self::MAX_DIMENSION_PX
             );
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
         }
 
         // Check minimum dimensions
         if ($width < self::MIN_DIMENSION_PX || $height < self::MIN_DIMENSION_PX) {
             $errors[] = sprintf(
-                'Image dimensions too small. Minimum required is %dx%d pixels.',
+                'Image too small: %dx%d. Minimum required: %dx%d pixels.',
+                $width,
+                $height,
                 self::MIN_DIMENSION_PX,
                 self::MIN_DIMENSION_PX
             );
+            return [
+                'valid' => false,
+                'errors' => $errors,
+                'info' => $info,
+            ];
         }
 
         return [
             'valid' => empty($errors),
             'errors' => $errors,
-            'dimensions' => [
-                'width' => $width,
-                'height' => $height,
-            ],
+            'info' => $info,
         ];
     }
 
     /**
+     * Check if the file is a GIF.
+     */
+    public function isGif(UploadedFile $file): bool
+    {
+        return $file->getMimeType() === 'image/gif';
+    }
+
+    /**
+     * Check if the source has alpha channel (PNG/WebP with transparency).
+     */
+    public function hasAlphaChannel(string $mimeType): bool
+    {
+        return in_array($mimeType, ['image/png', 'image/webp'], true);
+    }
+
+    /**
      * Validate Nepal passport photo compliance.
-     * 
-     * @param ImageInterface $image
+     *
+     * @param int $width Image width in pixels
+     * @param int $height Image height in pixels
      * @param int $fileSize Size in bytes
      * @return array{valid: bool, errors: array<string>, warnings: array<string>, details: array}
      */
-    public function validatePassportPhoto(ImageInterface $image, int $fileSize): array
+    public function validatePassportPhoto(int $width, int $height, int $fileSize): array
     {
         $errors = [];
         $warnings = [];
-
-        $width = $image->width();
-        $height = $image->height();
 
         // Calculate aspect ratio
         $actualRatio = $width / $height;
@@ -173,8 +291,8 @@ class ImageValidationService
             );
         }
 
-        // Check file size
-        $fileSizeValid = $fileSize <= self::MAX_FILE_SIZE_BYTES;
+        // Check file size (output target)
+        $fileSizeValid = $fileSize <= self::MAX_OUTPUT_SIZE_BYTES;
         if (!$fileSizeValid) {
             $errors[] = sprintf(
                 'File size exceeds 2MB limit. Current size: %s.',
@@ -195,10 +313,8 @@ class ImageValidationService
             );
         }
 
-        $isValid = empty($errors);
-
         return [
-            'valid' => $isValid,
+            'valid' => empty($errors),
             'errors' => $errors,
             'warnings' => $warnings,
             'details' => [
@@ -214,14 +330,18 @@ class ImageValidationService
                 'file_size' => [
                     'bytes' => $fileSize,
                     'formatted' => $this->formatBytes($fileSize),
-                    'max_bytes' => self::MAX_FILE_SIZE_BYTES,
+                    'max_bytes' => self::MAX_OUTPUT_SIZE_BYTES,
                     'valid' => $fileSizeValid,
                 ],
                 'requirements' => [
                     'size_mm' => self::PASSPORT_WIDTH_MM . 'mm × ' . self::PASSPORT_HEIGHT_MM . 'mm',
                     'ratio' => self::ASPECT_RATIO_WIDTH . ':' . self::ASPECT_RATIO_HEIGHT,
                     'max_file_size' => '2MB',
-                    'format' => 'JPG/JPEG',
+                    'formats' => 'JPG, PNG, WebP',
+                ],
+                'not_validated' => [
+                    'face_detection' => 'No ML-based face detection',
+                    'background_check' => 'No automatic background verification',
                 ],
             ],
         ];
@@ -230,15 +350,13 @@ class ImageValidationService
     /**
      * Check if image can be safely auto-cropped to passport ratio.
      * Uses center-weighted analysis without ML face detection.
-     * 
-     * @param ImageInterface $image
+     *
+     * @param int $width Current width
+     * @param int $height Current height
      * @return array{safe: bool, reason: string|null, crop_rect: array|null}
      */
-    public function canSafelyAutoCrop(ImageInterface $image): array
+    public function canSafelyAutoCrop(int $width, int $height): array
     {
-        $width = $image->width();
-        $height = $image->height();
-
         $targetRatio = self::ASPECT_RATIO_WIDTH / self::ASPECT_RATIO_HEIGHT;
         $currentRatio = $width / $height;
 
@@ -271,8 +389,7 @@ class ImageValidationService
         $heightRemovalPercent = (1 - ($newHeight / $height)) * 100;
         $maxRemovalPercent = max($widthRemovalPercent, $heightRemovalPercent);
 
-        // Safety threshold: don't auto-crop if removing more than 30% in any dimension
-        // This prevents aggressive cropping that might cut off important parts of the photo
+        // Safety threshold: don't auto-crop if removing more than 30%
         $safetyThreshold = 30;
 
         if ($maxRemovalPercent > $safetyThreshold) {
@@ -304,10 +421,51 @@ class ImageValidationService
     }
 
     /**
+     * Normalize output format (jpeg -> jpg).
+     */
+    public function normalizeOutputFormat(string $format): string
+    {
+        $format = strtolower(trim($format));
+
+        if ($format === 'jpeg') {
+            return 'jpg';
+        }
+
+        if (!in_array($format, self::ALLOWED_OUTPUT_FORMATS, true)) {
+            return 'jpg'; // Default to jpg
+        }
+
+        return $format;
+    }
+
+    /**
+     * Clamp quality value within allowed range.
+     */
+    public function clampQuality(int $quality, string $format): int
+    {
+        return match ($format) {
+            'jpg' => max(self::JPEG_QUALITY_MIN, min(self::JPEG_QUALITY_MAX, $quality)),
+            'webp' => max(self::WEBP_QUALITY_MIN, min(self::WEBP_QUALITY_MAX, $quality)),
+            'png' => 9, // PNG compression level (0-9)
+            default => $quality,
+        };
+    }
+
+    /**
+     * Get default quality for format.
+     */
+    public function getDefaultQuality(string $format): int
+    {
+        return match ($format) {
+            'jpg' => self::JPEG_QUALITY_DEFAULT,
+            'webp' => self::WEBP_QUALITY_DEFAULT,
+            'png' => 9,
+            default => self::JPEG_QUALITY_DEFAULT,
+        };
+    }
+
+    /**
      * Format bytes to human-readable string.
-     * 
-     * @param int $bytes
-     * @return string
      */
     public function formatBytes(int $bytes): string
     {

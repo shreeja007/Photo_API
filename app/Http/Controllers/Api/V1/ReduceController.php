@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Controller;
 use App\Http\Requests\PhotoUploadRequest;
 use App\Services\ImageProcessingService;
 use App\Services\ImageValidationService;
@@ -15,15 +14,18 @@ use Throwable;
 
 /**
  * ReduceController handles file size reduction to meet 2MB limit.
- * 
+ *
  * POST /api/v1/reduce
- * 
+ *
  * Behavior:
  * - Iteratively reduces quality until file is under 2MB
  * - Returns before/after size and steps used
  * - Fails explicitly if quality would drop too low
+ *
+ * GIF Rule:
+ * - GIF + ANY transform → reject with error
  */
-class ReduceController extends Controller
+class ReduceController extends BaseApiController
 {
     public function __construct(
         private readonly ImageValidationService $validationService,
@@ -39,97 +41,94 @@ class ReduceController extends Controller
         try {
             $file = $request->file('photo');
 
-            // Basic upload validation
+            // Strict validation order
             $uploadValidation = $this->validationService->validateUpload($file);
             if (!$uploadValidation['valid']) {
                 return $this->errorResponse($uploadValidation['errors']);
             }
 
-            // Read and validate image dimensions
-            $image = $this->processingService->read($file->getContent());
+            $info = $uploadValidation['info'];
 
-            $dimensionValidation = $this->validationService->validateDimensions($image);
-            if (!$dimensionValidation['valid']) {
-                return $this->errorResponse($dimensionValidation['errors']);
+            // GIF cannot be transformed
+            if ($info['is_gif'] ?? false) {
+                return $this->gifTransformError();
             }
 
-            $originalSize = $file->getSize();
+            $continueEditing = $request->boolean('continue_editing', false);
+            $outputFormat = $this->validationService->normalizeOutputFormat(
+                $request->input('output_format', 'jpg')
+            );
 
-            // If already under 2MB, just store and return
-            if ($originalSize <= ImageValidationService::MAX_FILE_SIZE_BYTES) {
-                $imageData = $this->processingService->encodeJpeg($image, 90);
-                $token = $this->tempFileService->store($imageData);
+            $originalSize = (int) $info['file_size'];
 
-                return response()->json([
-                    'success' => true,
-                    'data' => [
+            // Load image with Intervention
+            $image = $this->processingService->read($file->getContent());
+
+            // If already under 2MB at default quality, just store
+            $defaultQuality = $this->validationService->getDefaultQuality($outputFormat);
+            $needsFlatten = $outputFormat === 'jpg' && $this->validationService->hasAlphaChannel($info['mime_type']);
+            $imageData = $this->processingService->encode($image, $outputFormat, $defaultQuality, $needsFlatten);
+
+            if (strlen($imageData) <= ImageValidationService::MAX_OUTPUT_SIZE_BYTES) {
+                $token = $this->tempFileService->store($imageData, $outputFormat, $continueEditing);
+
+                return $this->successResponse(
+                    [
                         'token' => $token,
                         'message' => 'Photo is already under 2MB.',
                         'reduction_applied' => false,
                     ],
-                    'errors' => [],
-                    'meta' => [
+                    [
                         'original_size' => $originalSize,
-                        'original_size_formatted' => $this->validationService->formatBytes((int) $originalSize),
+                        'original_size_formatted' => $this->validationService->formatBytes($originalSize),
                         'final_size' => strlen($imageData),
                         'final_size_formatted' => $this->validationService->formatBytes(strlen($imageData)),
+                        'final_quality' => $defaultQuality,
+                        'output_format' => $outputFormat,
                         'steps' => [],
                         'download_url' => url("/api/v1/file/{$token}"),
-                        'expires_in_seconds' => 30,
-                    ],
-                ]);
+                        'expires_in_seconds' => $continueEditing ? 600 : 30,
+                        'session_mode' => $continueEditing,
+                    ]
+                );
             }
 
             // Perform reduction
-            $result = $this->processingService->reduceToUnder2MB($image);
+            $result = $this->processingService->reduceToUnder2MB($image, $outputFormat);
 
             if (!$result['success']) {
                 return $this->errorResponse([$result['error']], 422);
             }
 
             // Store the reduced image
-            $token = $this->tempFileService->store($result['data']);
+            $token = $this->tempFileService->store($result['data'], $result['format'], $continueEditing);
 
-            return response()->json([
-                'success' => true,
-                'data' => [
+            return $this->successResponse(
+                [
                     'token' => $token,
                     'message' => 'Photo successfully reduced to under 2MB.',
                     'reduction_applied' => true,
                 ],
-                'errors' => [],
-                'meta' => [
-                    'original_size' => $result['original_size'],
-                    'original_size_formatted' => $this->validationService->formatBytes($result['original_size']),
+                [
+                    'original_size' => $originalSize,
+                    'original_size_formatted' => $this->validationService->formatBytes($originalSize),
                     'final_size' => $result['final_size'],
                     'final_size_formatted' => $this->validationService->formatBytes($result['final_size']),
                     'final_quality' => $result['final_quality'],
-                    'reduction_percentage' => round((1 - $result['final_size'] / $result['original_size']) * 100, 1),
+                    'output_format' => $result['format'],
+                    'reduction_percentage' => round((1 - $result['final_size'] / $originalSize) * 100, 1),
                     'steps' => $result['steps'],
                     'download_url' => url("/api/v1/file/{$token}"),
-                    'expires_in_seconds' => 30,
-                ],
-            ]);
+                    'expires_in_seconds' => $continueEditing ? 600 : 30,
+                    'session_mode' => $continueEditing,
+                ]
+            );
         } catch (Throwable $e) {
             Log::error('Photo reduction failed', [
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
             ]);
 
             return $this->errorResponse(['An error occurred while reducing the photo size.'], 500);
         }
-    }
-
-    /**
-     * Return a standardized error response.
-     */
-    private function errorResponse(array $errors, int $status = 422): JsonResponse
-    {
-        return response()->json([
-            'success' => false,
-            'data' => null,
-            'errors' => $errors,
-            'meta' => [],
-        ], $status);
     }
 }

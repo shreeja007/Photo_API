@@ -8,9 +8,10 @@ use App\Services\ImageValidationService;
 
 /**
  * Validates photo upload requests.
- * 
+ *
  * Upload field name: "photo"
- * Allowed: JPG/JPEG, max 10MB upload (final must be <2MB)
+ * Allowed: JPEG, PNG, WebP, GIF (restricted)
+ * Max upload size: 20MB
  */
 class PhotoUploadRequest extends ApiRequest
 {
@@ -21,12 +22,30 @@ class PhotoUploadRequest extends ApiRequest
      */
     public function rules(): array
     {
+        // 20MB in KB
+        $maxSizeKb = (ImageValidationService::MAX_UPLOAD_SIZE_BYTES / 1024);
+
         return [
             'photo' => [
                 'required',
                 'file',
-                'mimes:jpeg,jpg',
-                'max:10240', // 10MB max upload (final output must be <2MB)
+                'mimes:jpeg,jpg,png,webp,gif',
+                'max:' . $maxSizeKb,
+            ],
+            'output_format' => [
+                'sometimes',
+                'string',
+                'in:jpg,jpeg,png,webp',
+            ],
+            'quality' => [
+                'sometimes',
+                'integer',
+                'min:1',
+                'max:100',
+            ],
+            'continue_editing' => [
+                'sometimes',
+                'boolean',
             ],
         ];
     }
@@ -38,11 +57,16 @@ class PhotoUploadRequest extends ApiRequest
      */
     public function messages(): array
     {
+        $maxSizeMb = ImageValidationService::MAX_UPLOAD_SIZE_BYTES / (1024 * 1024);
+
         return [
             'photo.required' => 'Please upload a photo.',
             'photo.file' => 'The upload must be a valid file.',
-            'photo.mimes' => 'Only JPG/JPEG images are allowed.',
-            'photo.max' => 'The photo must not exceed 10MB.',
+            'photo.mimes' => 'Unsupported file type. Allowed: JPEG, PNG, WebP, GIF.',
+            'photo.max' => "The photo must not exceed {$maxSizeMb}MB.",
+            'output_format.in' => 'Invalid output format. Allowed: jpg, png, webp.',
+            'quality.min' => 'Quality must be at least 1.',
+            'quality.max' => 'Quality must not exceed 100.',
         ];
     }
 
@@ -55,6 +79,25 @@ class PhotoUploadRequest extends ApiRequest
     {
         return [
             'photo' => 'photo',
+            'output_format' => 'output format',
+            'quality' => 'quality',
+            'continue_editing' => 'continue editing',
         ];
+    }
+
+    /**
+     * Prepare the data for validation.
+     */
+    protected function prepareForValidation(): void
+    {
+        // Convert string boolean to actual boolean
+        if ($this->has('continue_editing')) {
+            $value = $this->input('continue_editing');
+            if (is_string($value)) {
+                $this->merge([
+                    'continue_editing' => filter_var($value, FILTER_VALIDATE_BOOLEAN),
+                ]);
+            }
+        }
     }
 }
